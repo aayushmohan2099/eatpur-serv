@@ -27,6 +27,9 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "CHANGE_ME_IN_ENV")
 # Shared with the React frontend for response decryption
 # Format: base64( SECRET_API_KEY + json_string )
 SECRET_API_KEY = os.environ.get("SECRET_API_KEY", "EATPURx220326")
+COMBIRDS_API_KEY = os.environ.get("COMBIRDS_API_KEY", "cb_sms_v1_9TANKE2DEwv155SdK7f0Clm8")
+COMBIRDS_BASE_URL = os.getenv("COMBIRDS_BASE_URL", "https://api.combirds.com")
+COMBIRDS_WEBHOOK_SECRET = os.environ.get("COMBIRDS_WEBHOOK_SECRET", "043f5970624cd3388cf2f775f112a7e7")
 
 # ---------------------------------------------------------------------------
 # Application definition
@@ -149,6 +152,7 @@ REST_FRAMEWORK = {
         "user": "300/min",
         "login": "5/min",
         "captcha": "20/min",
+        "otp": "2/min",
     },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 12,

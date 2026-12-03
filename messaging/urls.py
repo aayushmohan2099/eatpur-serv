@@ -4,12 +4,28 @@ messaging/urls.py
 
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from .views import FarmerContactViewSet, google_form_webhook, get_all_reviews
+from .views import (
+    FarmerContactViewSet,
+    CombirdsSmsWebhookView,
+    OtpRequestView,
+    OtpVerifyView,
+    ForgotPasswordView,
+    google_form_webhook,
+    get_all_reviews,
+)
 
 router = DefaultRouter()
 router.register(r'farmer-contacts', FarmerContactViewSet, basename='farmer-contact')
 
 urlpatterns = [
+    path(
+        "combirds/webhook/",
+        CombirdsSmsWebhookView.as_view(),
+        name="combirds-sms-webhook",
+    ),
+    path("otp/request/", OtpRequestView.as_view(), name="otp-request"),
+    path("otp/verify/", OtpVerifyView.as_view(), name="otp-verify"),
+    path("auth/forgot-password/", ForgotPasswordView.as_view(), name="forgot-password"),
     path("google-form-response/", google_form_webhook),
 
     path("all-reviews/", get_all_reviews),

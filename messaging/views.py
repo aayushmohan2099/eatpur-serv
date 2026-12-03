@@ -1,10 +1,332 @@
+import hashlib
+import hmac
+
+from django.conf import settings
+from django.core.exceptions import MultipleObjectsReturned
+from django.db import transaction
+from rest_framework import status, viewsets
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAdminUser
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
-from .models import GoogleFormResponse
-from rest_framework import viewsets
-from .models import FarmerContact
+from rest_framework.throttling import SimpleRateThrottle
+from rest_framework.views import APIView
+
+from core.mixins import get_client_ip
+from user.models import CustomUser
+
+from .models import CVSms, FarmerContact, GoogleFormResponse
+from .otp_serializers import OtpRequestSerializer, OtpVerifySerializer
+from .otp_service import (
+    OtpConfigurationError,
+    OtpProviderError,
+    OtpRateLimitError,
+    OtpServiceError,
+    send_otp,
+    verify_otp,
+)
 from .serializers import FarmerContactSerializer
+
+
+def _mobile_variants(mobile_number):
+    digits = mobile_number.lstrip("+")
+    mobile_numbers = {mobile_number, digits, f"+{digits}"}
+    if digits.startswith("91") and len(digits) == 12:
+        local = digits[2:]
+        mobile_numbers.update({local, f"+{local}"})
+    elif len(digits) == 10:
+        mobile_numbers.update({f"91{digits}", f"+91{digits}"})
+    return mobile_numbers
+
+
+def _get_user_by_mobile(mobile_number):
+    return CustomUser.all_objects.filter(
+        mobile__in=_mobile_variants(mobile_number)
+    ).first()
+
+
+def _is_registered_mobile(mobile_number):
+    return _get_user_by_mobile(mobile_number) is not None
+
+
+class CombirdsSmsWebhookView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    parser_classes = [JSONParser]
+    renderer_classes = [JSONRenderer]
+
+    def post(self, request):
+        webhook_secret = getattr(settings, "COMBIRDS_WEBHOOK_SECRET", "")
+        signature = request.headers.get("X-Combirds-Signature", "")
+        if not webhook_secret:
+            return Response(
+                {"detail": "Webhook is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if not signature:
+            return Response(
+                {"detail": "Missing webhook signature."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        clean_sig = signature.strip().lower()
+        if clean_sig.startswith("sha256="):
+            clean_sig = clean_sig[7:]
+
+        expected_signature = hmac.new(
+            webhook_secret.encode("utf-8"),
+            request.body,
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected_signature, clean_sig):
+            return Response(
+                {"detail": "Invalid webhook signature."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        payload = request.data
+        if not isinstance(payload, dict):
+            return Response(
+                {"detail": "Expected a JSON object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        raw_id = data.get("transaction_id") or data.get("message_id")
+        delivery_status = data.get("status")
+
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return Response(
+                {"detail": "A transaction_id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(delivery_status, str):
+            return Response(
+                {"detail": "A valid status is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        transaction_id = raw_id.strip().split(":")[0]
+        delivery_status = delivery_status.strip().upper()
+        valid_statuses = {choice[0] for choice in CVSms.STATUS_CHOICES}
+        if len(transaction_id) > 100 or delivery_status not in valid_statuses:
+            return Response(
+                {"detail": "Invalid transaction_id or status."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            try:
+                sms = (
+                    CVSms.objects.select_for_update()
+                    .select_related("audit")
+                    .get(transaction_id=transaction_id)
+                )
+            except CVSms.DoesNotExist:
+                return Response(
+                    {"detail": "Unknown transaction_id."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            except MultipleObjectsReturned:
+                return Response(
+                    {"detail": "transaction_id is not unique."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            if sms.status != delivery_status:
+                sms.status = delivery_status
+                sms.save(update_fields=["status", "updated_at"])
+
+            if sms.audit_id and sms.audit.delivery_status != delivery_status:
+                sms.audit.delivery_status = delivery_status
+                sms.audit.save(update_fields=["delivery_status", "updated_at"])
+
+        return Response(
+            {
+                "status": "updated",
+                "transaction_id": transaction_id,
+                "delivery_status": delivery_status,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class OtpThrottle(SimpleRateThrottle):
+    scope = "otp"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": self.get_ident(request),
+        }
+
+
+class OtpRequestView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [OtpThrottle]
+
+    def post(self, request):
+        serializer = OtpRequestSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                {"errors": serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        template = serializer.validated_data["purpose"]
+        mobile_number = serializer.validated_data["mobile_number"]
+        template_name = template.name.upper()
+
+        if template_name == "EPN_OTP_SIGNUP" and _is_registered_mobile(mobile_number):
+            return Response(
+                {"detail": "You are already registered. Please sign in."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        if template_name == "EPN_OTP_FORGOT_PASSWORD" and not _is_registered_mobile(
+            mobile_number
+        ):
+            return Response(
+                {"detail": "No account found with this mobile number."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            active_otp = send_otp(
+                template=template,
+                mobile_number=mobile_number,
+                client_ip=get_client_ip(request),
+            )
+        except OtpConfigurationError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except OtpRateLimitError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except OtpProviderError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        except OtpServiceError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            {
+                "detail": "OTP sent.",
+                "expires_at": active_otp.expires_at,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class OtpVerifyView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [OtpThrottle]
+
+    def post(self, request):
+        serializer = OtpVerifySerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                {"errors": serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_valid, result = verify_otp(
+            template=serializer.validated_data["purpose"],
+            mobile_number=serializer.validated_data["mobile_number"],
+            otp_code=serializer.validated_data["otp_code"],
+            client_ip=get_client_ip(request),
+        )
+        if not is_valid:
+            message = (
+                "OTP has expired. Request a new OTP."
+                if result == "expired"
+                else "Invalid OTP."
+            )
+            return Response(
+                {"detail": message},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response({"detail": "OTP verified."}, status=status.HTTP_200_OK)
+
+
+class ForgotPasswordView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [OtpThrottle]
+
+    def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Expected a JSON object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = request.data.copy()
+        data.setdefault("purpose", "EPN_OTP_PWD_RESET")
+
+        otp_serializer = OtpVerifySerializer(data=data)
+        if not otp_serializer.is_valid():
+            return Response(
+                {"errors": otp_serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        new_password = data.get("new_password")
+        if not isinstance(new_password, str) or len(new_password) < 4:
+            return Response(
+                {
+                    "errors": {
+                        "new_password": ["Password must be at least 4 characters."]
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        template = otp_serializer.validated_data["purpose"]
+        mobile_number = otp_serializer.validated_data["mobile_number"]
+        otp_code = otp_serializer.validated_data["otp_code"]
+
+        user = _get_user_by_mobile(mobile_number)
+        if not user:
+            return Response(
+                {"detail": "No account found with this mobile number."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        is_valid, result = verify_otp(
+            template=template,
+            mobile_number=mobile_number,
+            otp_code=otp_code,
+            client_ip=get_client_ip(request),
+        )
+        if not is_valid:
+            message = (
+                "OTP has expired. Request a new OTP."
+                if result == "expired"
+                else "Invalid OTP."
+            )
+            return Response(
+                {"detail": message},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user.set_password(new_password)
+        user.save(update_fields=["password"])
+
+        return Response(
+            {"detail": "Password reset successfully. Please sign in."},
+            status=status.HTTP_200_OK,
+        )
 
 
 @api_view(["POST"])
@@ -21,31 +343,34 @@ def google_form_webhook(request):
     return Response({"status": "ok"})
 
 
-#  GET API: Custom Admin Dashboard  reviews show
-
+# GET API: Custom Admin Dashboard reviews show
 @api_view(["GET"])
-@permission_classes([AllowAny])  
+@permission_classes([AllowAny])
 def get_all_reviews(request):
-    
-    reviews = GoogleFormResponse.objects.all().order_by('-id').values(
-        'id', 
-        'name', 
-        'mobile', 
-        'email', 
-        'stars', 
-        'response_description', 
-        'address', 
-        'response_url'
+    reviews = GoogleFormResponse.objects.all().order_by("-id").values(
+        "id",
+        "name",
+        "mobile",
+        "email",
+        "stars",
+        "response_description",
+        "address",
+        "response_url",
     )
-    
-    return Response({
-        "status": "success",
-        "total_reviews": reviews.count(),
-        "data": list(reviews)
-    })
+
+    return Response(
+        {
+            "status": "success",
+            "total_reviews": reviews.count(),
+            "data": list(reviews),
+        }
+    )
+
+
 # ===========================================================================
 # New Farmer Contact CRUD API
 # ===========================================================================
+
 
 class FarmerContactViewSet(viewsets.ModelViewSet):
     """
@@ -56,10 +381,11 @@ class FarmerContactViewSet(viewsets.ModelViewSet):
     - PUT/PATCH /api/contacts/{id}/ (Update - Admin only)
     - DELETE /api/contacts/{id}/ (Delete - Admin only)
     """
-    queryset = FarmerContact.objects.all().order_by('-id')
+
+    queryset = FarmerContact.objects.all().order_by("-id")
     serializer_class = FarmerContactSerializer
 
     def get_permissions(self):
-        if self.action in ['update', 'partial_update', 'destroy']:
+        if self.action in ["update", "partial_update", "destroy"]:
             return [IsAdminUser()]
         return [AllowAny()]

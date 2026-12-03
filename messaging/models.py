@@ -21,6 +21,8 @@ from django.db import models
 
 from core.mixins import SoftDeleteMixin
 from user.models import CustomUser
+from datetime import timedelta
+from django.utils import timezone
 
 
 # ===========================================================================
@@ -295,4 +297,239 @@ class FarmerContact(SoftDeleteMixin):
 
     def __str__(self):
         return f"{self.name} ({self.mobile}) - {self.status}"
+# ===========================================================================
+# OTP & COMBIRDS SMS INTEGRATION MODELS (4-DIGIT OTP)
+# ===========================================================================
+
+class CVOtpTemplate(SoftDeleteMixin):
+    """DLT-approved templates aur per-purpose daily OTP limit"""
+
+    SMS_TYPE_CHOICES = [
+        ("OTP", "OTP"),
+        ("TRANS", "Transactional"),
+        ("PROMO", "Promotional"),
+    ]
+
+    name = models.CharField(
+        max_length=100,
+        unique=True,
+        verbose_name="Template Name / Purpose",  # e.g. PASSWORD_RESET, SIGN_UP,
+    )
+    sender_id = models.CharField(max_length=6, verbose_name="DLT Sender ID")
+    template_id = models.CharField(max_length=50, verbose_name="DLT Template ID")
+    message_body = models.TextField(
+        help_text="Use {otp} placeholder. e.g. Your OTP is {otp}. Valid for 2 minutes.",
+        verbose_name="Message Body",
+    )
+    sms_type = models.CharField(
+        max_length=10,
+        choices=SMS_TYPE_CHOICES,
+        default="OTP",
+        verbose_name="SMS Type",
+    )
+    daily_limit = models.PositiveSmallIntegerField(
+        default=3,
+        help_text="Maximum 3 OTP requests per mobile number per purpose per day.",
+        verbose_name="Daily OTP Limit per User",
+    )
+    is_active = models.BooleanField(default=True, verbose_name="Is Active")
+
+    class Meta:
+        db_table = "cv_otp_templates"
+        verbose_name = "CV OTP Template"
+        verbose_name_plural = "CV OTP Templates"
+
+    def __str__(self):
+        return f"{self.name} ({self.sms_type} - {self.template_id})"
+
+
+class CVApiAudit(SoftDeleteMixin):
+    """Combirds API ko bheje gaye har request aur response ka audit log"""
+
+    template = models.ForeignKey(
+        CVOtpTemplate,
+        on_delete=models.PROTECT,
+        related_name="api_audits",
+        db_index=True,
+        verbose_name="OTP Template",
+    )
+    endpoint = models.URLField(verbose_name="API Endpoint")
+    request_payload = models.JSONField(verbose_name="Request Payload")
+    response_status_code = models.IntegerField(
+        null=True, blank=True, verbose_name="HTTP Status Code"
+    )
+    response_body = models.JSONField(
+        null=True, blank=True, verbose_name="Response Body"
+    )
+    delivery_status = models.CharField(
+        max_length=20,
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="Delivery Status",
+    )
+    is_success = models.BooleanField(
+        default=False, db_index=True, verbose_name="Is Success"
+    )
+    error_message = models.TextField(
+        null=True, blank=True, verbose_name="Error Message"
+    )
+
+    class Meta:
+        db_table = "cv_api_audits"
+        verbose_name = "CV API Audit"
+        verbose_name_plural = "CV API Audits"
+        indexes = [
+            models.Index(fields=["template", "is_success"]),
+        ]
+
+    def __str__(self):
+        status_label = "OK" if self.is_success else "FAILED"
+        return f"Audit#{self.pk} [{self.template.name}] — {status_label}"
+
+
+class CVSms(SoftDeleteMixin):
+    """Har single SMS ka record, smsType, delivery status aur daily limit tracking"""
+
+    STATUS_CHOICES = [
+        ("PENDING", "Pending"),
+        
+        ("SENT", "Sent"),
+        ("DELIVERED", "Delivered"),
+        ("FAILED", "Failed"),
+        ("EXPIRED", "Expired"),
+        ("REJECTED", "Rejected"),
+    ]
+
+    template = models.ForeignKey(
+        CVOtpTemplate,
+        on_delete=models.PROTECT,
+        related_name="sms_logs",
+        db_index=True,
+        verbose_name="OTP Template",
+    )
+    audit = models.ForeignKey(
+        CVApiAudit,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sms_records",
+        verbose_name="API Audit",
+    )
+    sms_type = models.CharField(
+        max_length=10,
+        choices=CVOtpTemplate.SMS_TYPE_CHOICES,
+        default="OTP",
+        db_index=True,
+        verbose_name="SMS Type",
+    )
+    mobile_number = models.CharField(
+        max_length=15, db_index=True, verbose_name="Mobile Number"
+    )
+    message_sent = models.TextField(verbose_name="Message Sent")
+    transaction_id = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="Combirds Transaction ID",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="PENDING",
+        db_index=True,
+        verbose_name="Delivery Status",
+    )
+    sent_at = models.DateTimeField(
+        default=timezone.now, db_index=True, verbose_name="Sent At"
+    )
+
+    class Meta:
+        db_table = "cv_sms"
+        verbose_name = "CV SMS"
+        verbose_name_plural = "CV SMS Logs"
+        indexes = [
+            models.Index(fields=["mobile_number", "template", "sent_at"]),
+            models.Index(fields=["transaction_id"]),
+        ]
+
+    def __str__(self):
+        return f"SMS#{self.pk} → {self.mobile_number} [{self.status}]"
+
+
+class CVOtpActive(SoftDeleteMixin):
+    """Currently active 4-digit OTPs (0001–9999), scoped to a purpose."""
+
+    mobile_number = models.CharField(
+        max_length=15, db_index=True, verbose_name="Mobile Number"
+    )
+    template = models.ForeignKey(
+        CVOtpTemplate,
+        on_delete=models.PROTECT,
+        related_name="active_otps",
+        db_index=True,
+        verbose_name="OTP Purpose",
+    )
+    otp_code = models.CharField(
+        max_length=4, db_index=True, verbose_name="4-Digit OTP Code"
+    )
+    sms = models.ForeignKey(
+        CVSms,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="active_otps",
+        verbose_name="SMS Record",
+    )
+    expires_at = models.DateTimeField(db_index=True, verbose_name="Expires At")
+    attempts = models.PositiveSmallIntegerField(
+        default=0, verbose_name="Verification Attempts"
+    )
+
+    class Meta:
+        db_table = "cv_otp_active"
+        verbose_name = "CV Active OTP"
+        verbose_name_plural = "CV Active OTPs"
+        indexes = [
+            models.Index(fields=["mobile_number", "otp_code"]),
+            models.Index(fields=["mobile_number", "template"]),
+        ]
+
+    def is_expired(self):
+        return timezone.now() > self.expires_at
+
+    def __str__(self):
+        return f"ActiveOTP[{self.mobile_number}] — {self.otp_code}"
+
+
+class CVOtpBlacklisted(SoftDeleteMixin):
+    """Used/expired 4-digit OTPs that used 7-day cooldown to prevent brute-force attacks."""
+
+    otp_code = models.CharField(
+        max_length=4, db_index=True, verbose_name="4-Digit OTP Code"
+    )
+    mobile_number = models.CharField(max_length=15, verbose_name="Mobile Number")
+    blacklisted_at = models.DateTimeField(
+        default=timezone.now, verbose_name="Blacklisted At"
+    )
+    release_at = models.DateTimeField(
+        db_index=True, verbose_name="Release At (7-Day Cycle)"
+    )
+
+    class Meta:
+        db_table = "cv_otp_blacklisted"
+        verbose_name = "CV Blacklisted OTP"
+        verbose_name_plural = "CV Blacklisted OTPs"
+        indexes = [
+            models.Index(fields=["otp_code", "release_at"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.release_at:
+            self.release_at = timezone.now() + timedelta(days=7)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"BlacklistedOTP[{self.otp_code}] until {self.release_at:%Y-%m-%d}"
       
