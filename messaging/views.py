@@ -184,7 +184,7 @@ class OtpRequestView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        if template_name == "EPN_OTP_FORGOT_PASSWORD" and not _is_registered_mobile(
+        if template_name == "EPN_OTP_PWD_RESET" and not _is_registered_mobile(
             mobile_number
         ):
             return Response(
