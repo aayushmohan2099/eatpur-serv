@@ -13,12 +13,44 @@ from django.contrib import admin
 from django.utils.html import format_html
 
 from .models import (
+    CVApiAudit,
+    CVOtpTemplate,
+    CVSms,
     InboxType,
     MessageStatus,
     MessageAuth,
     MessageBody,
     Inbox,
 )
+
+
+@admin.register(CVOtpTemplate)
+class CVOtpTemplateAdmin(admin.ModelAdmin):
+    list_display = ("name", "sender_id", "template_id", "sms_type", "daily_limit", "is_active")
+    list_filter = ("sms_type", "is_active")
+    search_fields = ("name", "sender_id", "template_id")
+
+
+@admin.register(CVSms)
+class CVSmsAdmin(admin.ModelAdmin):
+    list_display = ("id", "mobile_number", "template", "status", "transaction_id", "sent_at")
+    list_filter = ("status", "sms_type", "sent_at")
+    search_fields = ("mobile_number", "transaction_id")
+    readonly_fields = [field.name for field in CVSms._meta.fields]
+
+
+@admin.register(CVApiAudit)
+class CVApiAuditAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "template",
+        "response_status_code",
+        "delivery_status",
+        "is_success",
+        "created_at",
+    )
+    list_filter = ("delivery_status", "is_success", "response_status_code", "created_at")
+    readonly_fields = [field.name for field in CVApiAudit._meta.fields]
 
 
 # ============================================================================
