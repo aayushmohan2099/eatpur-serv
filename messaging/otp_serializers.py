@@ -50,3 +50,68 @@ class OtpVerifySerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "No active OTP template is configured for this purpose."
             ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Combirds WhatsApp Campaign Serializers
+# ---------------------------------------------------------------------------
+from .models import (
+    CVWhatsappAPILog,
+    CVWhatsappCampaign,
+    CVWhatsappCampaignStatus,
+)
+
+
+class CVWhatsappCampaignStatusSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CVWhatsappCampaignStatus
+        fields = [
+            "id",
+            "campaign",
+            "status",
+            "message_id",
+            "error_message",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class CVWhatsappAPILogSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CVWhatsappAPILog
+        fields = [
+            "id",
+            "campaign",
+            "url",
+            "request_payload",
+            "response_payload",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class CVWhatsappCampaignSerializer(serializers.ModelSerializer):
+    statuses = CVWhatsappCampaignStatusSerializer(many=True, read_only=True)
+    api_logs = CVWhatsappAPILogSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = CVWhatsappCampaign
+        fields = [
+            "id",
+            "campaign_name",
+            "destination",
+            "user_name",
+            "source",
+            "media_url",
+            "media_filename",
+            "template_params",
+            "tags",
+            "attributes",
+            "created_at",
+            "updated_at",
+            "statuses",
+            "api_logs",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]

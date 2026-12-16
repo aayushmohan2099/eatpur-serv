@@ -23,6 +23,7 @@ from core.mixins import SoftDeleteMixin
 from user.models import CustomUser
 from datetime import timedelta
 from django.utils import timezone
+from django.conf import settings
 
 
 # ===========================================================================
@@ -532,4 +533,158 @@ class CVOtpBlacklisted(SoftDeleteMixin):
 
     def __str__(self):
         return f"BlacklistedOTP[{self.otp_code}] until {self.release_at:%Y-%m-%d}"
-      
+    
+ # ===========================================================================
+     # WhatsApp Campaign Models for Combirds API Integration
+ # ===========================================================================
+ 
+class CVWhatsappCampaign(models.Model):
+    # Required fields
+    campaign_name = models.CharField(
+        max_length=255,
+        help_text="Name of the 'Live' campaign to send."
+    )
+    destination = models.CharField(
+        max_length=20,
+        help_text="Mobile number with country code (e.g., +91742XXXX805)."
+    )
+    user_name = models.CharField(
+        max_length=255,
+        help_text="Name of the recipient."
+    )
+ 
+    # Optional fields
+    source = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        help_text="Lead source (e.g., 'Facebook forms', 'Website lead')."
+    )
+    media_url = models.URLField(
+        blank=True,
+        null=True,
+        help_text="Publicly accessible URL for media attachment."
+    )
+    media_filename = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        help_text="Filename for the media attachment."
+    )
+    template_params = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of strings matching the template's required parameters."
+    )
+    tags = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of existing tag names to assign to the user."
+    )
+    attributes = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Key-value pairs (string values only) for existing project attributes."
+    )
+ 
+    # Metadata
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    deleted_at = models.DateTimeField(auto_now=True)
+ 
+    def __str__(self):
+        return f"{self.campaign_name} -> {self.user_name} ({self.destination})"
+ 
+    def to_api_payload(self, api_key=None):
+        """Builds the JSON payload required by the Combirds API."""
+        payload = {
+            "apiKey": api_key or getattr(settings, "COMBIRDS_API_KEY", ""),
+            "campaignName": self.campaign_name,
+            "destination": self.destination,
+            "userName": self.user_name,
+        }
+ 
+        if self.source:
+            payload["source"] = self.source
+ 
+        if self.media_url and self.media_filename:
+            payload["media"] = {
+                "url": self.media_url,
+                "filename": self.media_filename,
+            }
+ 
+        if self.template_params:
+            payload["templateParams"] = self.template_params
+ 
+        if self.tags:
+            payload["tags"] = self.tags
+ 
+        if self.attributes:
+            payload["attributes"] = {
+                str(k): str(v) for k, v in self.attributes.items()
+            }
+ 
+        return payload
+
+class CVWhatsappCampaignStatus(models.Model):
+    campaign = models.ForeignKey(
+        CVWhatsappCampaign,
+        on_delete=models.CASCADE,
+        related_name="statuses",
+        help_text="The associated WhatsApp campaign."
+    )
+    status = models.CharField(
+        max_length=50,
+        choices=[
+            ("pending", "Pending"),
+            ("delivered", "Delivered"),
+            ("failed", "Failed"),
+        ],
+        help_text="Status of the campaign."
+    )
+    message_id = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        help_text="Unique identifier for the message sent."
+    )
+    aisTraceId = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        help_text="Trace identifier for the API request."
+    )
+    error_message = models.TextField(
+        blank=True,
+        null=True,
+        help_text="Error message if the campaign failed."
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    deleted_at = models.DateTimeField(auto_now=True)
+ 
+    def __str__(self):
+        return f"{self.campaign.campaign_name} -> {self.status}"        
+
+class CVWhatsappAPILog(models.Model):
+    campaign = models.ForeignKey(
+        CVWhatsappCampaign,
+        on_delete=models.CASCADE,
+        related_name="api_logs",
+        help_text="The associated WhatsApp campaign."
+    )
+    url = models.URLField(
+        help_text="The URL of the Combirds API endpoint."
+    )
+    request_payload = models.JSONField(
+        help_text="The JSON payload sent to the Combirds API."
+    )
+    response_payload = models.JSONField(
+        help_text="The JSON response received from the Combirds API."
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    deleted_at = models.DateTimeField(auto_now=True)
+ 
+    def __str__(self):
+        return f"API Log for {self.campaign.campaign_name} at {self.created_at}"        

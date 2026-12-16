@@ -263,3 +263,79 @@ def verify_otp(template, mobile_number, otp_code, client_ip=None):
         _blacklist_code(mobile_number, active_otp.otp_code, now)
         active_otp.soft_delete(ip=client_ip)
         return True, "verified"
+
+
+# ---------------------------------------------------------------------------
+# Combirds WhatsApp Campaign Service
+# ---------------------------------------------------------------------------
+from .models import CVWhatsappAPILog, CVWhatsappCampaignStatus
+
+COMBIRDS_WHATSAPP_ENDPOINT = "https://backend.api-wa.co/campaign/combirds/api/v2"
+
+
+def send_whatsapp_campaign(campaign, api_key=None):
+    """
+    Sends the campaign payload to Combirds WhatsApp API, logs the API call,
+    and creates a status entry.
+    """
+    whatsapp_api_key = api_key or getattr(settings, "COMBIRDS_WHATSAPP_API_KEY", "")
+    payload = campaign.to_api_payload(api_key=whatsapp_api_key)
+
+    status_obj = CVWhatsappCampaignStatus.objects.create(
+        campaign=campaign,
+        status="pending",
+    )
+
+    try:
+        response = requests.post(
+            COMBIRDS_WHATSAPP_ENDPOINT,
+            json=payload,
+            timeout=REQUEST_TIMEOUT,
+        )
+
+        try:
+            response_data = response.json()
+        except ValueError:
+            response_data = {
+                "status_code": response.status_code,
+                "raw_response": response.text,
+            }
+
+        CVWhatsappAPILog.objects.create(
+            campaign=campaign,
+            url=COMBIRDS_WHATSAPP_ENDPOINT,
+            request_payload=payload,
+            response_payload=response_data,
+        )
+
+        if response.status_code == 200:
+            status_obj.status = "delivered"
+            status_obj.message_id = (
+                response_data.get("message_id") or response_data.get("id")
+                if isinstance(response_data, dict)
+                else None
+            )
+            status_obj.save()
+            return True, response_data
+
+        status_obj.status = "failed"
+        status_obj.error_message = str(response_data)
+        status_obj.save()
+        logger.warning("Combirds WhatsApp campaign failed for campaign_id=%s", campaign.pk)
+        return False, response_data
+
+    except requests.RequestException as exc:
+        error_data = {"error": str(exc)}
+
+        CVWhatsappAPILog.objects.create(
+            campaign=campaign,
+            url=COMBIRDS_WHATSAPP_ENDPOINT,
+            request_payload=payload,
+            response_payload=error_data,
+        )
+
+        status_obj.status = "failed"
+        status_obj.error_message = str(exc)
+        status_obj.save()
+        logger.warning("Combirds WhatsApp request error for campaign_id=%s", campaign.pk)
+        return False, error_data

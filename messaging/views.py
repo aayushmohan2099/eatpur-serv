@@ -375,11 +375,11 @@ def get_all_reviews(request):
 class FarmerContactViewSet(viewsets.ModelViewSet):
     """
     A viewset for viewing and editing farmer contact instances.
-    - GET /api/contacts/ (List all - Everyone)
-    - POST /api/contacts/ (Create new - Everyone)
-    - GET /api/contacts/{id}/ (Retrieve one - Everyone)
-    - PUT/PATCH /api/contacts/{id}/ (Update - Admin only)
-    - DELETE /api/contacts/{id}/ (Delete - Admin only)
+- GET /api/contacts/ (List all - Everyone)
+- POST /api/contacts/ (Create new - Everyone)
+- GET /api/contacts/{id}/ (Retrieve one - Everyone)
+- PUT/PATCH /api/contacts/{id}/ (Update - Admin only)
+- DELETE /api/contacts/{id}/ (Delete - Admin only)
     """
 
     queryset = FarmerContact.objects.all().order_by("-id")
@@ -389,3 +389,49 @@ class FarmerContactViewSet(viewsets.ModelViewSet):
         if self.action in ["update", "partial_update", "destroy"]:
             return [IsAdminUser()]
         return [AllowAny()]
+
+
+# ===========================================================================
+# Combirds WhatsApp Campaign API
+# ===========================================================================
+from rest_framework.decorators import action
+
+from .models import CVWhatsappCampaign
+from .otp_serializers import CVWhatsappCampaignSerializer
+from .otp_service import send_whatsapp_campaign
+
+
+class CVWhatsappCampaignViewSet(viewsets.ModelViewSet):
+    queryset = CVWhatsappCampaign.objects.all().order_by("-created_at")
+    serializer_class = CVWhatsappCampaignSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        campaign = serializer.save()
+
+        # Message send karega + DB mein CVWhatsappAPILog aur Status automatically create honge
+        success, api_response = send_whatsapp_campaign(campaign)
+
+        response_serializer = self.get_serializer(campaign)
+        return Response(
+            {
+                "success": success,
+                "campaign": response_serializer.data,
+                "combirds_response": api_response,
+            },
+            status=status.HTTP_201_CREATED if success else status.HTTP_502_BAD_GATEWAY,
+        )
+
+    @action(detail=True, methods=["post"])
+    def resend(self, request, pk=None):
+        campaign = self.get_object()
+        success, api_response = send_whatsapp_campaign(campaign)
+        return Response(
+            {
+                "success": success,
+                "campaign_id": campaign.id,
+                "combirds_response": api_response,
+            },
+            status=status.HTTP_200_OK if success else status.HTTP_502_BAD_GATEWAY,
+        )

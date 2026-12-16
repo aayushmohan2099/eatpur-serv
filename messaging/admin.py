@@ -213,3 +213,43 @@ class InboxTypeAdmin(admin.ModelAdmin):
 class MessageStatusAdmin(admin.ModelAdmin):
     list_display = ("status_name",)
     search_fields = ("status_name",)
+
+
+# ============================================================================
+# Combirds WhatsApp Campaigns
+# ============================================================================
+
+from .models import (
+    CVWhatsappAPILog,
+    CVWhatsappCampaign,
+    CVWhatsappCampaignStatus,
+)
+
+
+@admin.register(CVWhatsappCampaign)
+class CVWhatsappCampaignAdmin(admin.ModelAdmin):
+    list_display = ("id", "campaign_name", "user_name", "destination", "source", "created_at")
+    list_filter = ("source", "created_at")
+    search_fields = ("campaign_name", "user_name", "destination")
+    readonly_fields = ("created_at", "updated_at", "deleted_at")
+    ordering = ("-created_at",)
+
+
+@admin.register(CVWhatsappCampaignStatus)
+class CVWhatsappCampaignStatusAdmin(admin.ModelAdmin):
+    list_display = ("id", "campaign", "status", "message_id", "created_at")
+    list_filter = ("status", "created_at")
+    search_fields = ("campaign__campaign_name", "message_id")
+    list_select_related = ("campaign",)
+    readonly_fields = [field.name for field in CVWhatsappCampaignStatus._meta.fields]
+    ordering = ("-created_at",)
+
+
+@admin.register(CVWhatsappAPILog)
+class CVWhatsappAPILogAdmin(admin.ModelAdmin):
+    list_display = ("id", "campaign", "url", "created_at")
+    list_filter = ("created_at",)
+    search_fields = ("campaign__campaign_name", "url")
+    list_select_related = ("campaign",)
+    readonly_fields = [field.name for field in CVWhatsappAPILog._meta.fields]
+    ordering = ("-created_at",)
