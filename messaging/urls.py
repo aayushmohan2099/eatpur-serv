@@ -12,10 +12,12 @@ from .views import (
     ForgotPasswordView,
     google_form_webhook,
     get_all_reviews,
+    CVWhatsappCampaignViewSet,
 )
 
 router = DefaultRouter()
 router.register(r'farmer-contacts', FarmerContactViewSet, basename='farmer-contact')
+router.register(r'whatsapp-send-message', CVWhatsappCampaignViewSet, basename='whatsapp-send-message')
 
 urlpatterns = [
     path(

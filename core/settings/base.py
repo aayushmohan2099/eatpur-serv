@@ -30,6 +30,7 @@ SECRET_API_KEY = os.environ.get("SECRET_API_KEY", "EATPURx220326")
 COMBIRDS_API_KEY = os.environ.get("COMBIRDS_API_KEY", "cb_sms_v1_9TANKE2DEwv155SdK7f0Clm8")
 COMBIRDS_BASE_URL = os.getenv("COMBIRDS_BASE_URL", "https://api.combirds.com")
 COMBIRDS_WEBHOOK_SECRET = os.environ.get("COMBIRDS_WEBHOOK_SECRET", "043f5970624cd3388cf2f775f112a7e7")
+COMBIRDS_WHATSAPP_API_KEY = os.environ.get("COMBIRDS_WHATSAPP_API_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjZiMjBlYmM4YjdjZGRmNmYxNzQ0NTY3ZCIsIm5hbWUiOiJMb3ZlbGVzaCBTcml2YXN0YXZhIiwiYXBwTmFtZSI6IkFpU2Vuc3kiLCJjbGllbnRJZCI6IjZiMjBlYmM3YjdjZGRmNmYxNzQ0NTY3NSIsImFjdGl2ZVBsYW4iOiJCQVNJQ19UUklBTCIsImlhdCI6MTc5NzMzNzI5OX0.PM_bOz-WKHVXq2Tzl20r1HhPRVerEkZgIQY1nQQQUt0")
 
 # ---------------------------------------------------------------------------
 # Application definition
