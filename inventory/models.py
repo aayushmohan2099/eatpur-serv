@@ -24,6 +24,7 @@ import re
 from django.db import models, transaction
 
 from core.mixins import SoftDeleteMixin
+from core.utils.image_optimizer import optimize_image_to_webp
 
 
 # ---------------------------------------------------------------------------
@@ -353,6 +354,11 @@ class ProductMedia(SoftDeleteMixin):
         db_table = "product_media"
         verbose_name = "Product Media"
         verbose_name_plural = "Product Media"
+
+    def save(self, *args, **kwargs):
+        if self.image and not self.image.name.lower().endswith(".webp"):
+            optimize_image_to_webp(self.image, max_width=800, quality=82)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Media for {self.product.pid}"
