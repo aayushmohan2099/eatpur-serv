@@ -25,6 +25,7 @@ from django.db import models
 from django.utils import timezone
 
 from core.mixins import SoftDeleteMixin
+from core.utils.image_optimizer import optimize_image_to_webp
 
 
 # ===========================================================================
@@ -272,6 +273,11 @@ class FrontPageBanner(SoftDeleteMixin):
         verbose_name_plural = "Front Page Banners"
         # Orders by explicit sequence first, then newest
         ordering = ["display_order", "-created_at"] 
+
+    def save(self, *args, **kwargs):
+        if self.image and not self.image.name.lower().endswith(".webp"):
+            optimize_image_to_webp(self.image, max_width=1400, quality=82)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         status = "Visible" if self.is_featured else "Hidden"
