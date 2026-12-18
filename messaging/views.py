@@ -7,11 +7,14 @@ from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.parsers import JSONParser
-from rest_framework.permissions import AllowAny, IsAdminUser
+from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from .models import CVWhatsappTemplate
+from .otp_serializers import CVWhatsappTemplateSerializer
 
 from core.mixins import get_client_ip
 from user.models import CustomUser
@@ -404,14 +407,14 @@ from .otp_service import send_whatsapp_campaign
 class CVWhatsappCampaignViewSet(viewsets.ModelViewSet):
     queryset = CVWhatsappCampaign.objects.all().order_by("-created_at")
     serializer_class = CVWhatsappCampaignSerializer
-
+    permission_classes = [IsAuthenticated]  
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         campaign = serializer.save()
 
-        # Message send karega + DB mein CVWhatsappAPILog aur Status automatically create honge
-        success, api_response = send_whatsapp_campaign(campaign)
+        buttons = request.data.get("buttons")
+        success, api_response = send_whatsapp_campaign(campaign, buttons=buttons)
 
         response_serializer = self.get_serializer(campaign)
         return Response(
@@ -426,7 +429,8 @@ class CVWhatsappCampaignViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def resend(self, request, pk=None):
         campaign = self.get_object()
-        success, api_response = send_whatsapp_campaign(campaign)
+        buttons = request.data.get("buttons")
+        success, api_response = send_whatsapp_campaign(campaign, buttons=buttons)
         return Response(
             {
                 "success": success,
@@ -435,3 +439,9 @@ class CVWhatsappCampaignViewSet(viewsets.ModelViewSet):
             },
             status=status.HTTP_200_OK if success else status.HTTP_502_BAD_GATEWAY,
         )
+        
+class CVWhatsappTemplateViewSet(viewsets.ModelViewSet):
+    queryset = CVWhatsappTemplate.objects.filter(is_active=True).order_by("-created_at")
+    serializer_class = CVWhatsappTemplateSerializer
+    parser_classes = (MultiPartParser, FormParser, JSONParser)
+    permission_classes = [IsAuthenticated]  # Only authenticated users can access this viewset

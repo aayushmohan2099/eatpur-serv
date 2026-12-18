@@ -687,4 +687,111 @@ class CVWhatsappAPILog(models.Model):
     deleted_at = models.DateTimeField(auto_now=True)
  
     def __str__(self):
-        return f"API Log for {self.campaign.campaign_name} at {self.created_at}"        
+        return f"API Log for {self.campaign.campaign_name} at {self.created_at}" 
+    
+from django.core.validators import (
+    FileExtensionValidator,
+    MaxLengthValidator,
+    RegexValidator,
+)
+
+
+
+class CVWhatsappTemplate(models.Model):
+    CATEGORY_CHOICES = [
+        ("MARKETING", "Marketing"),
+        ("UTILITY", "Utility"),
+        ("AUTHENTICATION", "Authentication"),
+    ]
+
+    LANGUAGE_CHOICES = [
+        ("en", "English (en)"),
+        ("en_US", "English US (en_US)"),
+        ("en_GB", "English UK (en_GB)"),
+        ("hi", "Hindi (hi)"),
+    ]
+
+    TYPE_CHOICES = [
+        ("TEXT", "Text"),
+        ("IMAGE", "Image"),
+        ("VIDEO", "Video"),
+        ("DOCUMENT", "Document"),
+        ("LOCATION", "Location"),
+    ]
+
+    
+
+    template_category = models.CharField(
+        max_length=20,
+        choices=CATEGORY_CHOICES,
+        default="MARKETING",
+    )
+    template_language = models.CharField(
+        max_length=20,
+        choices=LANGUAGE_CHOICES,
+        default="en",
+    )
+    template_name = models.CharField(
+        max_length=150,
+        validators=[
+            RegexValidator(
+                regex=r"^[a-z0-9_]+$",
+                message="Only lowercase alphanumeric characters and underscore (_) allowed. Spaces/special characters not allowed.",
+            )
+        ],
+        help_text="e.g. app_verification_code",
+    )
+    template_type = models.CharField(
+        max_length=20,
+        choices=TYPE_CHOICES,
+        default="TEXT",
+    )
+    template_format = models.TextField(
+        max_length=1024,
+        validators=[MaxLengthValidator(1024)],
+        help_text="Max 1024 chars. e.g. Hello {{1}}, your code will expire in {{2}} mins.",
+    )
+    template_footer = models.CharField(
+        max_length=60,
+        blank=True,
+        default="",
+        validators=[MaxLengthValidator(60)],
+        help_text="Optional footer text (max 60 chars).",
+    )
+    image = models.ImageField(
+        upload_to="whatsapp_templates/",
+        blank=True,
+        null=True,
+        validators=[FileExtensionValidator(allowed_extensions=["jpg", "jpeg"])],
+        help_text="Only JPG/JPEG image upload  (URL field are not allowed).",
+    )
+    status = models.CharField(
+        max_length=20,
+        
+        default="PENDING",
+    )
+    campaign_name = models.CharField(
+        max_length=150,
+        blank=True,
+        default="",
+        help_text="Optional campaign name for tracking purposes.",
+    )
+    default_template_params = models.JSONField(
+        default=list,
+        blank=True,
+        help_text='Default variables list, e.g. ["{name}", "20"]',
+    )
+    default_buttons = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Optional Meta/Combirds buttons array, e.g. copy_code, dynamic url, or quick_reply.",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.template_name} [{self.status}]"       

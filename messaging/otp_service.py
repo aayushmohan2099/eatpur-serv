@@ -273,13 +273,16 @@ from .models import CVWhatsappAPILog, CVWhatsappCampaignStatus
 COMBIRDS_WHATSAPP_ENDPOINT = "https://backend.api-wa.co/campaign/combirds/api/v2"
 
 
-def send_whatsapp_campaign(campaign, api_key=None):
+def send_whatsapp_campaign(campaign, api_key=None, buttons=None):
     """
     Sends the campaign payload to Combirds WhatsApp API, logs the API call,
     and creates a status entry.
     """
     whatsapp_api_key = api_key or getattr(settings, "COMBIRDS_WHATSAPP_API_KEY", "")
     payload = campaign.to_api_payload(api_key=whatsapp_api_key)
+
+    if buttons:
+        payload["buttons"] = buttons
 
     status_obj = CVWhatsappCampaignStatus.objects.create(
         campaign=campaign,
@@ -311,7 +314,9 @@ def send_whatsapp_campaign(campaign, api_key=None):
         if response.status_code == 200:
             status_obj.status = "delivered"
             status_obj.message_id = (
-                response_data.get("message_id") or response_data.get("id")
+                response_data.get("submitted_message_id")
+                or response_data.get("message_id")
+                or response_data.get("id")
                 if isinstance(response_data, dict)
                 else None
             )

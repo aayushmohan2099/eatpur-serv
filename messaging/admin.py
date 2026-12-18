@@ -253,3 +253,22 @@ class CVWhatsappAPILogAdmin(admin.ModelAdmin):
     list_select_related = ("campaign",)
     readonly_fields = [field.name for field in CVWhatsappAPILog._meta.fields]
     ordering = ("-created_at",)
+    
+# admin.py
+
+from .models import CVWhatsappTemplate
+
+
+@admin.register(CVWhatsappTemplate)
+class CVWhatsappTemplateAdmin(admin.ModelAdmin):
+    list_display = (
+        "template_name",
+        "template_category",
+        "template_language",
+        "template_type",
+        "status",
+        "campaign_name",
+        "created_at",
+    )
+    list_filter = ("status", "template_category", "template_type", "template_language")
+    search_fields = ("template_name", "campaign_name", "template_format")
