@@ -566,7 +566,7 @@ class ProductCommentCreateView(APIView):
     Creates a review. Accepts Multipart Form Data.
     Frontend must send fields: 'content', 'rating' (optional), and up to 3 'images' files.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     parser_classes = [MultiPartParser, FormParser] # CRITICAL for image uploads
 
     def post(self, request, pid):

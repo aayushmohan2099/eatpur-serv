@@ -5,6 +5,7 @@ messaging/urls.py
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 from .views import (
+    CVWhatsappTemplateViewSet,
     FarmerContactViewSet,
     CombirdsSmsWebhookView,
     OtpRequestView,
@@ -18,6 +19,8 @@ from .views import (
 router = DefaultRouter()
 router.register(r'farmer-contacts', FarmerContactViewSet, basename='farmer-contact')
 router.register(r'whatsapp-send-message', CVWhatsappCampaignViewSet, basename='whatsapp-send-message')
+router.register(r'whatsapp-templates', CVWhatsappTemplateViewSet, basename='whatsapp-templates')
+
 
 urlpatterns = [
     path(
