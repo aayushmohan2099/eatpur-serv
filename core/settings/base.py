@@ -18,6 +18,7 @@ from corsheaders.defaults import default_headers
 # Paths
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent.parent.parent   # project root
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # ---------------------------------------------------------------------------
 # Secret keys — MUST be overridden in environment variables
