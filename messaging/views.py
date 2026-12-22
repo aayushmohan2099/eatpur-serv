@@ -20,12 +20,17 @@ from core.mixins import get_client_ip
 from user.models import CustomUser
 
 from .models import CVSms, FarmerContact, GoogleFormResponse
-from .otp_serializers import OtpRequestSerializer, OtpVerifySerializer
+from .otp_serializers import (
+    BulkSmsSerializer,
+    OtpRequestSerializer,
+    OtpVerifySerializer,
+)
 from .otp_service import (
     OtpConfigurationError,
     OtpProviderError,
     OtpRateLimitError,
     OtpServiceError,
+    send_bulk_sms,
     send_otp,
     verify_otp,
 )
@@ -96,10 +101,22 @@ class CombirdsSmsWebhookView(APIView):
             )
 
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-        raw_id = data.get("transaction_id") or data.get("message_id")
+        raw_message_id = data.get("message_id")
+        raw_transaction_id = data.get("transaction_id")
+        mobile_number = data.get("number")
         delivery_status = data.get("status")
 
-        if not isinstance(raw_id, str) or not raw_id.strip():
+        if isinstance(raw_message_id, str) and ":" in raw_message_id:
+            transaction_id, message_mobile = raw_message_id.strip().split(":", 1)
+            mobile_number = message_mobile
+        elif isinstance(raw_transaction_id, str) and raw_transaction_id.strip():
+            transaction_id = raw_transaction_id.strip()
+        elif isinstance(raw_message_id, str) and raw_message_id.strip():
+            transaction_id = raw_message_id.strip()
+        else:
+            transaction_id = ""
+
+        if not transaction_id:
             return Response(
                 {"detail": "A transaction_id is required."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -110,22 +127,37 @@ class CombirdsSmsWebhookView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        transaction_id = raw_id.strip().split(":")[0]
         delivery_status = delivery_status.strip().upper()
         valid_statuses = {choice[0] for choice in CVSms.STATUS_CHOICES}
-        if len(transaction_id) > 100 or delivery_status not in valid_statuses:
+        if (
+            len(transaction_id) > 100
+            or delivery_status not in valid_statuses
+            or (
+                mobile_number is not None
+                and (
+                    not isinstance(mobile_number, str)
+                    or not mobile_number.strip()
+                    or len(mobile_number) > 16
+                )
+            )
+        ):
             return Response(
                 {"detail": "Invalid transaction_id or status."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         with transaction.atomic():
-            try:
-                sms = (
-                    CVSms.objects.select_for_update()
-                    .select_related("audit")
-                    .get(transaction_id=transaction_id)
+            sms_query = (
+                CVSms.objects.select_for_update()
+                .select_related("audit")
+                .filter(transaction_id=transaction_id)
+            )
+            if mobile_number:
+                sms_query = sms_query.filter(
+                    mobile_number__in=_mobile_variants(mobile_number.strip())
                 )
+            try:
+                sms = sms_query.get()
             except CVSms.DoesNotExist:
                 return Response(
                     {"detail": "Unknown transaction_id."},
@@ -142,7 +174,14 @@ class CombirdsSmsWebhookView(APIView):
                 sms.save(update_fields=["status", "updated_at"])
 
             if sms.audit_id and sms.audit.delivery_status != delivery_status:
-                sms.audit.delivery_status = delivery_status
+                recipient_statuses = set(
+                    sms.audit.sms_records.values_list("status", flat=True)
+                )
+                sms.audit.delivery_status = (
+                    recipient_statuses.pop()
+                    if len(recipient_statuses) == 1
+                    else "PARTIAL"
+                )
                 sms.audit.save(update_fields=["delivery_status", "updated_at"])
 
         return Response(
@@ -227,6 +266,51 @@ class OtpRequestView(APIView):
                 "detail": "OTP sent.",
                 "expires_at": active_otp.expires_at,
             },
+            status=status.HTTP_200_OK,
+        )
+
+
+class BulkSmsSendView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request):
+        serializer = BulkSmsSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                {"errors": serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            result = send_bulk_sms(
+                template=serializer.validated_data["purpose"],
+                mobile_numbers=serializer.validated_data["mobile_numbers"],
+                variables=serializer.validated_data["variables"],
+                client_ip=get_client_ip(request),
+            )
+        except OtpConfigurationError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except OtpProviderError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        except OtpServiceError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        detail = (
+            "Bulk SMS submitted."
+            if result["sent_count"]
+            else "All recipients have already received a bulk SMS today."
+        )
+        return Response(
+            {"detail": detail, **result},
             status=status.HTTP_200_OK,
         )
 

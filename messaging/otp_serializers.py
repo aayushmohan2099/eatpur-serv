@@ -15,6 +15,8 @@ from .models import (
 
 
 MOBILE_NUMBER_PATTERN = re.compile(r"^\+?[1-9]\d{7,14}$")
+MAX_BULK_SMS_RECIPIENTS = 500
+MAX_DLT_TEMPLATE_VARIABLES = 10
 
 
 def normalize_mobile_number(value):
@@ -26,6 +28,52 @@ def normalize_mobile_number(value):
             "Enter a valid phone number in international format."
         )
     return normalized.removeprefix("+")
+
+
+def _get_active_bulk_sms_template(value):
+    templates = list(
+        CVOtpTemplate.objects.filter(
+            name__iexact=value.strip(),
+            is_active=True,
+        )[:2]
+    )
+    if not templates:
+        raise serializers.ValidationError(
+            f"No active SMS template is configured for purpose '{value}'."
+        )
+    if len(templates) > 1:
+        raise serializers.ValidationError(
+            "Multiple active SMS templates match this purpose."
+        )
+
+    template = templates[0]
+    if template.sms_type == "OTP":
+        raise serializers.ValidationError(
+            "OTP templates cannot be used for bulk SMS."
+        )
+    return template
+
+
+class BulkSmsSerializer(serializers.Serializer):
+    purpose = serializers.CharField(max_length=100)
+    mobile_numbers = serializers.ListField(
+        child=serializers.CharField(max_length=16),
+        min_length=1,
+        max_length=MAX_BULK_SMS_RECIPIENTS,
+    )
+    variables = serializers.ListField(
+        child=serializers.CharField(max_length=100, allow_blank=False),
+        max_length=MAX_DLT_TEMPLATE_VARIABLES,
+        required=False,
+        default=list,
+    )
+
+    def validate_purpose(self, value):
+        return _get_active_bulk_sms_template(value)
+
+    def validate_mobile_numbers(self, values):
+        normalized = [normalize_mobile_number(number) for number in values]
+        return list(dict.fromkeys(normalized))
 
 
 class OtpRequestSerializer(serializers.Serializer):
