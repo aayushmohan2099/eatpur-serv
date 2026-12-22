@@ -21,6 +21,7 @@ urlpatterns = [
     path('api/shop/', include('shop.urls')),
     path('api/logistics/', include('logistics.api.urls')),
     path('messaging/', include('messaging.urls')),
+    path("api/admin-dashboard/", include("logistics.api.dashboard.urls")),
     path(
         'feedback/',
         RedirectView.as_view(
