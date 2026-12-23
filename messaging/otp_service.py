@@ -1,4 +1,5 @@
 import logging
+import re
 import secrets
 from datetime import timedelta
 
@@ -88,7 +89,12 @@ def _provider_response_summary(response_data):
     if not isinstance(data, dict):
         data = {}
 
-    transaction_id = data.get("transactionId") or data.get("transaction_id")
+    transaction_id = (
+        data.get("transactionId")
+        or data.get("transaction_id")
+        or response_data.get("transactionId")
+        or response_data.get("transaction_id")
+    )
     summary = {}
     if "success" in response_data:
         summary["success"] = bool(response_data["success"])
@@ -97,6 +103,207 @@ def _provider_response_summary(response_data):
     if transaction_id:
         summary["transaction_id"] = str(transaction_id)[:100]
     return summary
+
+
+def _render_dlt_message(message_body, variables):
+    placeholder_pattern = re.compile(r"\{#[a-zA-Z]+#\}")
+    placeholders = list(placeholder_pattern.finditer(message_body))
+    if len(placeholders) != len(variables):
+        raise OtpServiceError(
+            f"This template requires {len(placeholders)} variable values."
+        )
+
+    rendered = []
+    start = 0
+    for placeholder, value in zip(placeholders, variables):
+        rendered.append(message_body[start:placeholder.start()])
+        rendered.append(value)
+        start = placeholder.end()
+    rendered.append(message_body[start:])
+    return "".join(rendered)
+
+
+def send_bulk_sms(template, mobile_numbers, variables=None, client_ip=None):
+    """Send one rendered DLT template to multiple recipients through Combirds."""
+    api_key = getattr(settings, "COMBIRDS_API_KEY", "")
+    if not api_key:
+        raise OtpConfigurationError("Combirds SMS is not configured.")
+
+    try:
+        active_template = CVOtpTemplate.objects.get(
+            pk=template.pk,
+            is_active=True,
+        )
+    except CVOtpTemplate.DoesNotExist as exc:
+        raise OtpServiceError("The selected SMS template is no longer active.") from exc
+
+    if active_template.sms_type == "OTP":
+        raise OtpServiceError("OTP templates cannot be used for bulk SMS.")
+
+    message = _render_dlt_message(
+        active_template.message_body,
+        variables or [],
+    )
+    today = timezone.localdate()
+    skipped_count = 0
+    with transaction.atomic():
+        already_reserved = set(
+            CVSms.objects.filter(
+                mobile_number__in=mobile_numbers,
+                bulk_sms_date=today,
+            ).values_list("mobile_number", flat=True)
+        )
+        new_numbers = [
+            number for number in mobile_numbers if number not in already_reserved
+        ]
+        skipped_count = len(mobile_numbers) - len(new_numbers)
+        if not new_numbers:
+            return {
+                "audit_id": None,
+                "transaction_id": None,
+                "total_recipients": len(mobile_numbers),
+                "sent_count": 0,
+                "skipped_count": skipped_count,
+                "status": "SKIPPED",
+            }
+
+        audit = CVApiAudit.objects.create(
+            template=active_template,
+            endpoint=COMBIRDS_SEND_URL,
+            request_payload={
+                "recipient_count": len(new_numbers),
+                "number_sample": [_mask_number(number) for number in new_numbers[:5]],
+                "message": message,
+                "senderId": active_template.sender_id,
+                "templateId": active_template.template_id,
+                "smsType": active_template.sms_type,
+            },
+            created_by_ip=client_ip,
+        )
+        sms_records = CVSms.objects.bulk_create(
+            [
+                CVSms(
+                    template=active_template,
+                    audit=audit,
+                    sms_type=active_template.sms_type,
+                    mobile_number=number,
+                    bulk_sms_date=today,
+                    message_sent=message,
+                    status="PENDING",
+                    created_by_ip=client_ip,
+                )
+                for number in new_numbers
+            ],
+            ignore_conflicts=True,
+        )
+        reserved_numbers = list(
+            CVSms.objects.filter(audit=audit).values_list("mobile_number", flat=True)
+        )
+        skipped_count += len(new_numbers) - len(reserved_numbers)
+        if not reserved_numbers:
+            audit.response_body = {"skipped_count": skipped_count}
+            audit.is_success = True
+            audit.delivery_status = "SKIPPED"
+            audit.save(
+                update_fields=[
+                    "response_body",
+                    "is_success",
+                    "delivery_status",
+                    "updated_at",
+                ]
+            )
+            return {
+                "audit_id": audit.pk,
+                "transaction_id": None,
+                "total_recipients": len(mobile_numbers),
+                "sent_count": 0,
+                "skipped_count": skipped_count,
+                "status": "SKIPPED",
+            }
+
+    payload = {
+        "number": reserved_numbers,
+        "message": message,
+        "senderId": active_template.sender_id,
+        "templateId": active_template.template_id,
+        "smsType": active_template.sms_type,
+    }
+
+    response = None
+    try:
+        response = requests.post(
+            COMBIRDS_SEND_URL,
+            json=payload,
+            headers={"x-api-key": api_key, "Content-Type": "application/json"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        response_data = response.json()
+        response.raise_for_status()
+        if (
+            isinstance(response_data, dict)
+            and (
+                response_data.get("success") is False
+                or str(response_data.get("status", "")).lower()
+                in {"error", "failed", "failure"}
+            )
+        ):
+            raise OtpProviderError("Combirds rejected the bulk SMS request.")
+    except (requests.RequestException, ValueError, OtpProviderError) as exc:
+        audit.response_status_code = getattr(response, "status_code", None)
+        audit.error_message = (
+            "Combirds rejected the bulk SMS request."
+            if isinstance(exc, OtpProviderError)
+            else "Unable to submit the bulk SMS request to Combirds."
+        )
+        audit.save(
+            update_fields=[
+                "response_status_code",
+                "error_message",
+                "updated_at",
+            ]
+        )
+        failed_response = response or getattr(exc, "response", None)
+        response_status = getattr(failed_response, "status_code", None)
+        is_definite_failure = (
+            isinstance(exc, (OtpProviderError, requests.HTTPError))
+            and response_status is not None
+            and response_status < 500
+        )
+        update_fields = {"status": "FAILED", "updated_at": timezone.now()}
+        if is_definite_failure:
+            update_fields["bulk_sms_date"] = None
+        CVSms.objects.filter(audit=audit).update(**update_fields)
+        logger.warning("Combirds bulk SMS failed for audit_id=%s", audit.pk)
+        raise OtpProviderError("Could not send the bulk SMS. Please try again.") from exc
+
+    summary = _provider_response_summary(response_data)
+    transaction_id = summary.get("transaction_id")
+    audit.response_status_code = response.status_code
+    audit.response_body = summary
+    audit.is_success = True
+    audit.delivery_status = "SENT"
+    audit.save(
+        update_fields=[
+            "response_status_code",
+            "response_body",
+            "is_success",
+            "delivery_status",
+            "updated_at",
+        ]
+    )
+    CVSms.objects.filter(audit=audit).update(
+        status="SENT",
+        transaction_id=transaction_id,
+        updated_at=timezone.now(),
+    )
+    return {
+        "audit_id": audit.pk,
+        "transaction_id": transaction_id,
+        "total_recipients": len(mobile_numbers),
+        "sent_count": len(reserved_numbers),
+        "skipped_count": skipped_count,
+        "status": "SENT",
+    }
 
 
 def send_otp(template, mobile_number, client_ip=None):

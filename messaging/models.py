@@ -319,7 +319,10 @@ class CVOtpTemplate(SoftDeleteMixin):
     sender_id = models.CharField(max_length=6, verbose_name="DLT Sender ID")
     template_id = models.CharField(max_length=50, verbose_name="DLT Template ID")
     message_body = models.TextField(
-        help_text="Use {otp} placeholder. e.g. Your OTP is {otp}. Valid for 2 minutes.",
+        help_text=(
+            "Use {otp} for OTP templates or DLT placeholders such as "
+            "{#alp#}, {#num#}, and {#urg#} for bulk SMS."
+        ),
         verbose_name="Message Body",
     )
     sms_type = models.CharField(
@@ -445,11 +448,18 @@ class CVSms(SoftDeleteMixin):
     sent_at = models.DateTimeField(
         default=timezone.now, db_index=True, verbose_name="Sent At"
     )
+    bulk_sms_date = models.DateField(null=True, blank=True)
 
     class Meta:
         db_table = "cv_sms"
         verbose_name = "CV SMS"
         verbose_name_plural = "CV SMS Logs"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["mobile_number", "bulk_sms_date"],
+                name="uniq_cvsms_bulk_number_day",
+            ),
+        ]
         indexes = [
             models.Index(fields=["mobile_number", "template", "sent_at"]),
             models.Index(fields=["transaction_id"]),
