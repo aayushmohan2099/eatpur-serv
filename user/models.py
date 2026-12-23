@@ -182,6 +182,7 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField(default=True, verbose_name="Is Active")
     is_staff = models.BooleanField(default=False, verbose_name="Is Staff")
     is_superuser = models.BooleanField(default=False, verbose_name="Is Superuser")
+    is_excel_imported = models.BooleanField(default=False, db_index=True)
 
     # --- Soft delete & timestamps ---
     created_at = models.DateTimeField(auto_now_add=True)

@@ -1,7 +1,7 @@
-# user/serializers.py
 from rest_framework import serializers
 from django.contrib.auth.hashers import make_password
 from .models import CustomUser, Role, Address
+
 
 class RoleSerializer(serializers.ModelSerializer):
     class Meta:
@@ -34,41 +34,50 @@ class UserCreateUpdateSerializer(serializers.ModelSerializer):
         }
 
     def create(self, validated_data):
-        # Hash password upon creation
         if 'password' in validated_data:
             validated_data['password'] = make_password(validated_data['password'])
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
-        # Hash password if updated
         if 'password' in validated_data:
             validated_data['password'] = make_password(validated_data['password'])
         return super().update(instance, validated_data)
 
+
+# ===========================================================================
+# CUSTOMER EXCEL UPLOAD SERIALIZER
+# ===========================================================================
+
+class CustomerExcelUploadSerializer(serializers.Serializer):
+    file = serializers.FileField()
+
+    def validate_file(self, value):
+        if not value.name.endswith('.xlsx'):
+            raise serializers.ValidationError("Only .xlsx (Excel) files are allowed.")
+        return value
+
+
 # ===========================================================================
 # ADDRESS SERIALIZER
 # ===========================================================================
+
 class AddressSerializer(serializers.ModelSerializer):
     class Meta:
         model = Address
-       
         fields = [
-            'id', 'user', 'title', 'consignee_name', 'consignee_phone', 
-            'consignee_alternate_phone', 'street_address', 'city', 'state', 
+            'id', 'user', 'title', 'consignee_name', 'consignee_phone',
+            'consignee_alternate_phone', 'street_address', 'city', 'state',
             'pincode', 'is_deleted'
         ]
         read_only_fields = ['user', 'is_deleted']
 
-   
     def validate(self, data):
-        
         phone = data.get('consignee_phone')
         alt_phone = data.get('consignee_alternate_phone')
 
-        
         if phone and alt_phone and phone == alt_phone:
             raise serializers.ValidationError({
                 "consignee_alternate_phone": "Alternate phone number cannot be the same as the main phone number."
             })
-        
+
         return data
