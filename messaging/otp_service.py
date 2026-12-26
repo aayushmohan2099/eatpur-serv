@@ -19,6 +19,7 @@ OTP_BLACKLIST_TTL = timedelta(days=7)
 MAX_VERIFY_ATTEMPTS = 5
 MAX_DAILY_OTP_REQUESTS = 3
 REQUEST_TIMEOUT = (5, 15)
+MAX_DAILY_BULK_SMS_MESSAGES = 1
 
 
 class OtpServiceError(Exception):
@@ -144,20 +145,50 @@ def send_bulk_sms(template, mobile_numbers, variables=None, client_ip=None):
         active_template.message_body,
         variables or [],
     )
+    is_promo = active_template.sms_type == "PROMO"
+    if (
+        isinstance(MAX_DAILY_BULK_SMS_MESSAGES, bool)
+        or not isinstance(MAX_DAILY_BULK_SMS_MESSAGES, int)
+        or MAX_DAILY_BULK_SMS_MESSAGES < 1
+    ):
+        raise OtpConfigurationError(
+            "MAX_DAILY_BULK_SMS_MESSAGES must be a positive integer."
+        )
+
     today = timezone.localdate()
+    unique_numbers = list(dict.fromkeys(mobile_numbers))
     skipped_count = 0
     with transaction.atomic():
-        already_reserved = set(
-            CVSms.objects.filter(
-                mobile_number__in=mobile_numbers,
+        if is_promo:
+            CVOtpTemplate.all_objects.select_for_update().filter(
+                sms_type__in=("TRANS", "PROMO")
+            ).order_by("pk").values_list("pk", flat=True).first()
+
+            daily_records = CVSms._base_manager.filter(
+                mobile_number__in=unique_numbers,
                 bulk_sms_date=today,
-            ).values_list("mobile_number", flat=True)
-        )
-        new_numbers = [
-            number for number in mobile_numbers if number not in already_reserved
-        ]
-        skipped_count = len(mobile_numbers) - len(new_numbers)
-        if not new_numbers:
+            ).values_list("mobile_number", "template_id", "bulk_sms_slot", "is_deleted")
+
+            occupied_slots = {number: set() for number in unique_numbers}
+            sent_template_counts = {number: 0 for number in unique_numbers}
+            for number, template_id, slot, is_deleted in daily_records:
+                occupied_slots[number].add(slot or 1)
+                if not is_deleted and template_id == active_template.pk:
+                    sent_template_counts[number] += 1
+
+            available_slots = {}
+            for number in unique_numbers:
+                if sent_template_counts[number] >= MAX_DAILY_BULK_SMS_MESSAGES:
+                    continue
+                slot = 1
+                while slot in occupied_slots[number]:
+                    slot += 1
+                available_slots[number] = slot
+        else:
+            available_slots = {number: None for number in unique_numbers}
+
+        skipped_count = len(mobile_numbers) - len(available_slots)
+        if not available_slots:
             return {
                 "audit_id": None,
                 "transaction_id": None,
@@ -171,8 +202,10 @@ def send_bulk_sms(template, mobile_numbers, variables=None, client_ip=None):
             template=active_template,
             endpoint=COMBIRDS_SEND_URL,
             request_payload={
-                "recipient_count": len(new_numbers),
-                "number_sample": [_mask_number(number) for number in new_numbers[:5]],
+                "recipient_count": len(available_slots),
+                "number_sample": [
+                    _mask_number(number) for number in list(available_slots)[:5]
+                ],
                 "message": message,
                 "senderId": active_template.sender_id,
                 "templateId": active_template.template_id,
@@ -180,26 +213,27 @@ def send_bulk_sms(template, mobile_numbers, variables=None, client_ip=None):
             },
             created_by_ip=client_ip,
         )
-        sms_records = CVSms.objects.bulk_create(
+        CVSms.objects.bulk_create(
             [
                 CVSms(
                     template=active_template,
                     audit=audit,
                     sms_type=active_template.sms_type,
                     mobile_number=number,
-                    bulk_sms_date=today,
+                    bulk_sms_date=today if is_promo else None,
+                    bulk_sms_slot=slot if is_promo else None,
                     message_sent=message,
                     status="PENDING",
                     created_by_ip=client_ip,
                 )
-                for number in new_numbers
+                for number, slot in available_slots.items()
             ],
             ignore_conflicts=True,
         )
         reserved_numbers = list(
             CVSms.objects.filter(audit=audit).values_list("mobile_number", flat=True)
         )
-        skipped_count += len(new_numbers) - len(reserved_numbers)
+        skipped_count = len(mobile_numbers) - len(reserved_numbers)
         if not reserved_numbers:
             audit.response_body = {"skipped_count": skipped_count}
             audit.is_success = True
@@ -272,6 +306,7 @@ def send_bulk_sms(template, mobile_numbers, variables=None, client_ip=None):
         update_fields = {"status": "FAILED", "updated_at": timezone.now()}
         if is_definite_failure:
             update_fields["bulk_sms_date"] = None
+            update_fields["bulk_sms_slot"] = None
         CVSms.objects.filter(audit=audit).update(**update_fields)
         logger.warning("Combirds bulk SMS failed for audit_id=%s", audit.pk)
         raise OtpProviderError("Could not send the bulk SMS. Please try again.") from exc

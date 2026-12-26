@@ -29,6 +29,7 @@ class AdminOrderProductSerializer(serializers.ModelSerializer):
  
 class AdminSaleOrderListSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source='session.user.username', read_only=True, default="Guest")
+    coupon_code = serializers.CharField(source='coupon.coupon_code', read_only=True, default="N/A")
     customer_email = serializers.CharField(source='session.user.email', read_only=True, default="N/A")
     customer_phone = serializers.CharField(source='session.user.mobile', read_only=True, default="N/A")
     items = AdminOrderProductSerializer(source='order_products', many=True, read_only=True)
@@ -39,7 +40,7 @@ class AdminSaleOrderListSerializer(serializers.ModelSerializer):
         model = SaleOrder
         fields = [
             'id', 'order_date', 'customer_name', 'customer_email', 'customer_phone','consignee_alternate_phone',
-            'total_amount', 'payment_status', 'fulfillment_status',
+            'total_amount', 'payment_status', 'fulfillment_status', 'coupon_code', 'consignee_name', 'drop_location', 'drop_city', 'drop_state', 'drop_pincode',
             'items', 'tracking_ids', 'ekart_statuses'
         ]
  

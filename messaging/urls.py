@@ -12,6 +12,7 @@ from .views import (
     OtpRequestView,
     OtpVerifyView,
     ForgotPasswordView,
+    get_promo_sms_templates,
     google_form_webhook,
     get_all_reviews,
     CVWhatsappCampaignViewSet,
@@ -33,6 +34,7 @@ urlpatterns = [
     path("otp/request/", OtpRequestView.as_view(), name="otp-request"),
     path("otp/verify/", OtpVerifyView.as_view(), name="otp-verify"),
     path("auth/forgot-password/", ForgotPasswordView.as_view(), name="forgot-password"),
+    path("sms-templates/promo/", get_promo_sms_templates, name="promo-sms-templates"),
     path("google-form-response/", google_form_webhook),
 
     path("all-reviews/", get_all_reviews),

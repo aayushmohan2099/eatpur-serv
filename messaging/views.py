@@ -5,23 +5,29 @@ from django.conf import settings
 from django.core.exceptions import MultipleObjectsReturned
 from django.db import transaction
 from rest_framework import status, viewsets
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.parsers import JSONParser
+from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
-from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from .models import CVWhatsappTemplate
-from .otp_serializers import CVWhatsappTemplateSerializer
 
 from core.mixins import get_client_ip
 from user.models import CustomUser
 
-from .models import CVSms, FarmerContact, GoogleFormResponse
+from .models import (
+    CVOtpTemplate,
+    CVSms,
+    CVWhatsappCampaign,
+    CVWhatsappTemplate,
+    FarmerContact,
+    GoogleFormResponse,
+)
 from .otp_serializers import (
     BulkSmsSerializer,
+    CVWhatsappCampaignSerializer,
+    CVWhatsappTemplateSerializer,
     OtpRequestSerializer,
     OtpVerifySerializer,
 )
@@ -32,6 +38,7 @@ from .otp_service import (
     OtpServiceError,
     send_bulk_sms,
     send_otp,
+    send_whatsapp_campaign,
     verify_otp,
 )
 from .serializers import FarmerContactSerializer
@@ -315,6 +322,33 @@ class BulkSmsSendView(APIView):
         )
 
 
+# GET API: Fetch only active PROMO SMS templates
+@api_view(["GET"])
+@permission_classes([IsAdminUser])  
+def get_promo_sms_templates(request):
+    templates = (
+        CVOtpTemplate.objects.filter(sms_type="PROMO", is_active=True)
+        .order_by("-id")
+        .values(
+            "id",
+            "name",
+            "sender_id",
+            "template_id",
+            "message_body",
+            "sms_type",
+        )
+    )
+
+    return Response(
+        {
+            "status": "success",
+            "total_templates": templates.count(),
+            "data": list(templates),
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
 class OtpVerifyView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [OtpThrottle]
@@ -462,11 +496,11 @@ def get_all_reviews(request):
 class FarmerContactViewSet(viewsets.ModelViewSet):
     """
     A viewset for viewing and editing farmer contact instances.
-- GET /api/contacts/ (List all - Everyone)
-- POST /api/contacts/ (Create new - Everyone)
-- GET /api/contacts/{id}/ (Retrieve one - Everyone)
-- PUT/PATCH /api/contacts/{id}/ (Update - Admin only)
-- DELETE /api/contacts/{id}/ (Delete - Admin only)
+    - GET /api/contacts/ (List all - Everyone)
+    - POST /api/contacts/ (Create new - Everyone)
+    - GET /api/contacts/{id}/ (Retrieve one - Everyone)
+    - PUT/PATCH /api/contacts/{id}/ (Update - Admin only)
+    - DELETE /api/contacts/{id}/ (Delete - Admin only)
     """
 
     queryset = FarmerContact.objects.all().order_by("-id")
@@ -481,17 +515,13 @@ class FarmerContactViewSet(viewsets.ModelViewSet):
 # ===========================================================================
 # Combirds WhatsApp Campaign API
 # ===========================================================================
-from rest_framework.decorators import action
-
-from .models import CVWhatsappCampaign
-from .otp_serializers import CVWhatsappCampaignSerializer
-from .otp_service import send_whatsapp_campaign
 
 
 class CVWhatsappCampaignViewSet(viewsets.ModelViewSet):
     queryset = CVWhatsappCampaign.objects.all().order_by("-created_at")
     serializer_class = CVWhatsappCampaignSerializer
-    permission_classes = [IsAuthenticated]  
+    permission_classes = [IsAuthenticated]
+
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -523,9 +553,10 @@ class CVWhatsappCampaignViewSet(viewsets.ModelViewSet):
             },
             status=status.HTTP_200_OK if success else status.HTTP_502_BAD_GATEWAY,
         )
-        
+
+
 class CVWhatsappTemplateViewSet(viewsets.ModelViewSet):
     queryset = CVWhatsappTemplate.objects.filter(is_active=True).order_by("-created_at")
     serializer_class = CVWhatsappTemplateSerializer
     parser_classes = (MultiPartParser, FormParser, JSONParser)
-    permission_classes = [IsAuthenticated]  # Only authenticated users can access this viewset
+    permission_classes = [IsAuthenticated]
