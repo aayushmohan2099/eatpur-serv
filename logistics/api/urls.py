@@ -8,6 +8,8 @@ Include in core/urls.py:
 """
 from django.urls import path, include
 
+from logistics.views import GSTR1ExportAPIView
+
 urlpatterns = [
     path("auth/", include("logistics.api.ekart_auth.urls")),
     path("address/", include("logistics.api.address.urls")),
@@ -17,4 +19,6 @@ urlpatterns = [
     path("ndr/", include("logistics.api.ndr.urls")),
     path("dashboard/", include("logistics.api.admin_dashboard.urls")),
     path("webhooks/", include("logistics.api.webhooks.urls")),
+    
+    path("gstr1-export/", GSTR1ExportAPIView.as_view(), name="gstr1-export"),
 ]

@@ -303,7 +303,7 @@ class FarmerContact(SoftDeleteMixin):
 # ===========================================================================
 
 class CVOtpTemplate(SoftDeleteMixin):
-    """DLT-approved templates aur per-purpose daily OTP limit"""
+    """DLT-approved OTP templates for Combirds SMS API integration"""
 
     SMS_TYPE_CHOICES = [
         ("OTP", "OTP"),
@@ -333,8 +333,8 @@ class CVOtpTemplate(SoftDeleteMixin):
     )
     daily_limit = models.PositiveSmallIntegerField(
         default=3,
-        help_text="Maximum 3 OTP requests per mobile number per purpose per day.",
-        verbose_name="Daily OTP Limit per User",
+        help_text="Maximum 3 OTP requests each day and each user.",
+        verbose_name="Daily OTP Limit",
     )
     is_active = models.BooleanField(default=True, verbose_name="Is Active")
 
@@ -348,7 +348,7 @@ class CVOtpTemplate(SoftDeleteMixin):
 
 
 class CVApiAudit(SoftDeleteMixin):
-    """Combirds API ko bheje gaye har request aur response ka audit log"""
+    """Audit trail for Combirds API requests and responses"""
 
     template = models.ForeignKey(
         CVOtpTemplate,
@@ -393,7 +393,7 @@ class CVApiAudit(SoftDeleteMixin):
 
 
 class CVSms(SoftDeleteMixin):
-    """Har single SMS ka record, smsType, delivery status aur daily limit tracking"""
+    """Combirds SMS delivery records for OTPs and bulk messages"""
 
     STATUS_CHOICES = [
         ("PENDING", "Pending"),
@@ -449,6 +449,7 @@ class CVSms(SoftDeleteMixin):
         default=timezone.now, db_index=True, verbose_name="Sent At"
     )
     bulk_sms_date = models.DateField(null=True, blank=True)
+    bulk_sms_slot = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         db_table = "cv_sms"
@@ -456,8 +457,13 @@ class CVSms(SoftDeleteMixin):
         verbose_name_plural = "CV SMS Logs"
         constraints = [
             models.UniqueConstraint(
-                fields=["mobile_number", "bulk_sms_date"],
-                name="uniq_cvsms_bulk_number_day",
+                fields=["mobile_number", "bulk_sms_date", "bulk_sms_slot"],
+                name="uniq_cvsms_bulk_number_day_slot",
+            ),
+            models.CheckConstraint(
+                check=models.Q(bulk_sms_slot__gt=0)
+                | models.Q(bulk_sms_slot__isnull=True),
+                name="cv_sms_bulk_slot_valid",
             ),
         ]
         indexes = [
